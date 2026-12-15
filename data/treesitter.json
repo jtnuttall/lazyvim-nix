@@ -173,7 +173,9 @@
       "zig"
     ],
     "util.dot": [
-      "git_config"
+      "git_config",
+      "hyprlang",
+      "fish"
     ],
     "util.gh": [
       "git_config",

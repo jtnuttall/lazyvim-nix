@@ -1,5 +1,5 @@
 # Plugin Mapping Analysis Report
-Generated: 2026-09-09 07:12:49
+Generated: 2026-12-11 17:50:15
 Total unmapped plugins: 7
 Package verification: ENABLED
 

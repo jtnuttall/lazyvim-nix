@@ -15,7 +15,8 @@ rec {
             inherit spec;
             inherit plugin;
             inherit isMultiModule;
-            linkName = if isMultiModule then mapping.module else getRepoName spec.name;
+            linkNames = [ (getLinkPath spec.name) ]
+              ++ lib.optional isMultiModule mapping.module;
           }
         else null
       ) allPluginSpecs allResolvedPlugins;
@@ -27,33 +28,48 @@ rec {
       deduplicatedPlugins =
         let
           # Group by link name
-          grouped = lib.groupBy (p: p.linkName) validPlugins;
+          grouped = lib.groupBy (p: p.linkName) (lib.concatMap
+            (p: map (linkName: { inherit linkName; inherit (p) plugin; }) p.linkNames)
+            validPlugins);
           # Take first entry for each unique link name
           deduplicated = lib.mapAttrsToList (linkName: plugins: lib.head plugins) grouped;
         in deduplicated;
 
       # Create symlink commands
-      linkCommands = map (p: "ln -sf ${p.plugin} $out/${p.linkName}") deduplicatedPlugins;
+      linkCommands = map (p: ''
+        mkdir -p "$(dirname "$out/${p.linkName}")"
+        ln -sfn ${p.plugin} "$out/${p.linkName}"
+      '') deduplicatedPlugins;
     in
       pkgs.runCommand "lazyvim-dev-path" {} ''
         mkdir -p $out
         ${lib.concatStringsSep "\n" linkCommands}
       '';
 
-  # Extract repository name from plugin spec (needed for config generation)
-  getRepoName = specName:
-    let parts = lib.splitString "/" specName;
-    in if lib.length parts == 2 then lib.elemAt parts 1 else specName;
+  # Repository identity is independent of lazy.nvim's overridable plugin name.
+  getLinkName = specName: lib.replaceStrings [ "/" ] [ "--" ] specName;
+
+  # lazy.nvim maps a module path back to its plugin by the directory basename
+  # (lazy.core.plugin.find), and only then loads a lazy plugin on require().
+  # Nest the package under its repository name so the basename matches the
+  # plugin name lazy.nvim derives from the URL.
+  getLinkPath = specName:
+    "${getLinkName specName}/${lib.last (lib.splitString "/" specName)}";
 
   # Generate dev plugin specs for available plugins
   generateDevPluginSpecs = self: allPluginSpecs: resolvedPlugins:
     let
       # nvim-treesitter is excluded here because the starter patcher injects a
       # dedicated spec for it (see starter-patcher.nix defaultTreesitterSpec).
+      #
+      # The specs are optional: they only point lazy.nvim at the Nix-built
+      # copy. Whether a plugin is active is decided by LazyVim's and the
+      # user's own specs, so a built dependency that LazyVim marks optional
+      # (or one of an optional spec) is not force-enabled.
       devPluginSpecs = lib.zipListsWith (spec: plugin:
         if plugin != null &&
            spec.name != "nvim-treesitter/nvim-treesitter" then
-          ''{ "${self.getRepoName spec.name}", dev = true, pin = true },''
+          ''{ "${spec.name}", dev = true, pin = true, optional = true },''
         else
           null
       ) allPluginSpecs resolvedPlugins;

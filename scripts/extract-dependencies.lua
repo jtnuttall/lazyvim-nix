@@ -7,6 +7,9 @@ local extras_scan = require("lib.extras_scan")
 local lazy_eval = require("lib.lazy_eval")
 local verify_enabled = os.getenv("VERIFY_NIXPKGS_PACKAGES") == "1"
 
+-- Bump when the tool extraction rules change, to invalidate cached tool lists
+local TOOLS_CACHE_VERSION = "lazy2"
+
 local function read_file(path)
     local file = io.open(path, "r")
     if not file then
@@ -21,10 +24,22 @@ end
 -- dependencies in the text-level scans (vim.fn.executable checks). Configured
 -- tools come from evaluating the spec files instead, see lib/spec_eval.lua.
 local EXCLUDED_IDENTIFIERS = {
+    -- Not installed for an extra: alternatives LazyVim only enables for a
+    -- non-default vim.g.lazyvim_* choice (add them to extraPackages when you
+    -- pick one), tools whose nixpkgs package is unfree (it would fail to
+    -- evaluate without allowUnfree), and names that are not executables
+    "solargraph", "standardrb", "phpactor", "bacon_ls", "ruff_lsp",
+    "intelephense", "packer_fmt", "terraform_fmt", "terraform_validate",
+    "credo",
+
+    -- Optional helpers an extra only probes with vim.fn.executable and that
+    -- nixpkgs no longer ships (pplatex: vimtex falls back to latexlog)
+    "pplatex",
+
     -- Configuration keys and internal identifiers
     "FileType", "RUFF_TRACE", "arguments", "before_init", "buf_name", "capabilities", "chrome",
-    "cmd", "cmd_env", "codelenses", "command", "completionmode", "copilot", "count", "desc", "diagnostics",
-    "diff", "dynamicRegistration", "ember", "enabled", "file_name", "filter", "filetypes", "filetypes_exclude",
+    "cmd", "cmd_env", "codelenses", "command", "completionmode", "count", "desc", "diagnostics",
+    "diff", "dynamicRegistration", "enabled", "file_name", "filter", "filetypes", "filetypes_exclude",
     "fixKind", "foldingRange", "gc_details", "generate", "git_config", "git_rebase", "gitattributes", "gitcommit",
     "gitignore", "glimmer", "glimmer_javascript", "glimmer_typescript", "gomod", "gosum", "gowork",
     "http", "init_options", "keys", "lineFoldingOnly", "lint", "lsp", "markers", "missingrefs", "mode",
@@ -172,6 +187,18 @@ local function list_minus(list, remove)
     return result
 end
 
+-- Drop names the exclusion list rules out (non-default alternatives, unfree
+-- packages, pseudo-tools) from an evaluated tool list.
+local function filter_excluded(tools)
+    local kept = {}
+    for _, tool in ipairs(tools) do
+        if not should_exclude_tool(tool) then
+            table.insert(kept, tool)
+        end
+    end
+    return kept
+end
+
 local function print_eval_warnings()
     for _, warning in ipairs(lazy_eval.take_warnings()) do
         print("  Warning: " .. warning)
@@ -180,7 +207,7 @@ end
 
 -- Tools LazyVim core configures (lua_ls server, stylua/shfmt Mason defaults).
 local function extract_core_configured_tools()
-    local tools = lazy_eval.tools({})
+    local tools = filter_excluded(lazy_eval.tools({}))
     print_eval_warnings()
     if #tools > 0 then
         print("Core configured tools: " .. table.concat(tools, ", "))
@@ -203,7 +230,7 @@ local function extract_extra_configured_tools(extra_module, core_tools)
         table.insert(with_extra, base)
     end
     table.insert(with_extra, extra_module)
-    local tools = list_minus(lazy_eval.tools(with_extra), base_tools)
+    local tools = filter_excluded(list_minus(lazy_eval.tools(with_extra), base_tools))
     print_eval_warnings()
     return tools
 end
@@ -220,9 +247,13 @@ local function extract_extra_dependencies(lazyvim_path, extras_entries, cache_op
         local extra_name = entry.module
         local file_content = entry.content
 
+        -- Cached tool lists are keyed by file hash and extractor version, so
+        -- a change to the extraction rules re-scans every extra
+        local cache_key = entry.hash and (entry.hash .. "-" .. TOOLS_CACHE_VERSION)
+
         local cached = nil
-        if cache_ops and entry.hash and cache_ops.get_tools then
-            cached = cache_ops.get_tools(entry.hash .. "-lazy1")
+        if cache_ops and cache_key and cache_ops.get_tools then
+            cached = cache_ops.get_tools(cache_key)
         end
 
         if cached then
@@ -258,8 +289,8 @@ local function extract_extra_dependencies(lazyvim_path, extras_entries, cache_op
                         relative_path,
                         preview:sub(1, 60) .. (preview:len() > 60 and "..." or "")))
 
-                    if cache_ops and entry.hash and cache_ops.store_tools then
-                        cache_ops.store_tools(entry.hash .. "-lazy1", unique_tools)
+                    if cache_ops and cache_key and cache_ops.store_tools then
+                        cache_ops.store_tools(cache_key, unique_tools)
                     end
                 end
             end
@@ -423,6 +454,8 @@ local function resolve_package_name(dep_name)
         gleam = "gleam",
         tinymist = "tinymist",
         ["haskell-language-server"] = "haskell-language-server",
+        hls = "haskell-language-server",
+        hlint = "hlint",
         jsonls = "vscode-langservers-extracted",
         ["elm-format"] = "elmPackages.elm-format",
         ["elm-language-server"] = "elmPackages.elm-language-server",
@@ -448,9 +481,59 @@ local function resolve_package_name(dep_name)
         biome = "biome",
         oxlint = "oxlint",
         oxfmt = "oxfmt",
-        tsgo = "typescript-go",
+        tsgo = "typescript",  -- typescript-go was renamed to typescript (7.x)
+        tsc = "typescript",
         tsgolint = "tsgolint",
         vtsls = "vtsls",
+        tsx = "tsx",
+        pyright = "pyright",
+        astro = "astro-language-server",
+        svelte = "svelte-language-server",
+        ["biome-check"] = "biome",
+
+        -- LSP servers, keyed by their nvim-lspconfig name
+        angularls = "angular-language-server",
+        ansiblels = "ansible-language-server",
+        bashls = "bash-language-server",
+        dartls = "dart",
+        docker_compose_language_service = "docker-compose-language-service",
+        dockerls = "dockerfile-language-server",
+        elixirls = "elixir-ls",
+        elmls = "elmPackages.elm-language-server",
+        helm_ls = "helm-ls",
+        jdtls = "jdt-language-server",
+        kotlin_language_server = "kotlin-language-server",
+        marksman = "marksman",
+        neocmake = "neocmakelsp",
+        nil_ls = "nil",
+        ocamllsp = "ocamlPackages.ocaml-lsp",
+        omnisharp = "omnisharp-roslyn",
+        prismals = "prisma-language-server",
+        regal = "regal",
+        ruby_lsp = "ruby-lsp",
+        rubocop = "rubocop",
+        terraformls = "terraform-ls",
+        texlab = "texlab",
+        thriftls = "thrift-ls",
+        vue_ls = "vue-language-server",
+        yamlls = "yaml-language-server",
+        zls = "zls",
+
+        -- Formatters (conform.nvim) and linters (nvim-lint), keyed by their
+        -- conform/nvim-lint name
+        cabal_fmt = "haskellPackages.cabal-fmt",
+        dart_format = "dart",
+        elm_format = "elmPackages.elm-format",
+        erb_format = "rubyPackages.erb-formatter",
+        forge_fmt = "foundry",
+        fourmolu = "fourmolu",
+        golangcilint = "golangci-lint",
+        nixfmt = "nixfmt",
+        php_cs_fixer = "phpPackages.php-cs-fixer",
+        ["php-cs-fixer"] = "phpPackages.php-cs-fixer",
+        phpcs = "phpPackages.php-codesniffer",
+        statix = "statix",
+        typstyle = "typstyle",
 
         -- Debug adapters
         codelldb = "vscode-extensions.vadimcn.vscode-lldb",
@@ -547,7 +630,7 @@ local function resolve_package_name(dep_name)
 
     -- Strategy 6: Ruby gems (be conservative)
     local ruby_tools = {
-        ["erb-formatter"] = "erb_formatter"
+        ["erb-formatter"] = "erb-formatter"
     }
     for tool, nixpkg_name in pairs(ruby_tools) do
         if dep_name == tool then

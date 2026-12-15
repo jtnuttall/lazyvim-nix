@@ -3,6 +3,18 @@
 
 let
   self = {
+  # Plugins whose LazyVim spec has a native build step (compiled library,
+  # downloaded binary, npm app). A plain source build skips that step and
+  # lazy.nvim cannot run it inside the read-only store, so these always use
+  # the nixpkgs derivation, which performs the build, when it exists.
+  nativeBuildPlugins = [
+    "L3MON4D3/LuaSnip"
+    "iamcco/markdown-preview.nvim"
+    "nvim-telescope/telescope-fzf-native.nvim"
+    "saghen/blink.cmp"
+    "yetone/avante.nvim"
+  ];
+
   # Helper function to build a vim plugin from source
   buildVimPluginFromSource = pluginSpec:
     let
@@ -103,7 +115,14 @@ let
   resolvePlugin = cfg: pluginSpec:
     let
       nixName = self.resolvePluginName pluginSpec.name;
-      nixPlugin = pkgs.vimPlugins.${nixName} or null;
+      # A nixpkgs package that does not evaluate under the user's nixpkgs
+      # (removed alias, unfree, broken, unsupported platform) counts as
+      # unavailable. Looking it up can throw too, so all of it is guarded.
+      nixPluginLookup = builtins.tryEval (
+        let p = pkgs.vimPlugins.${nixName} or null;
+        in if p == null then null else builtins.seq p.drvPath p
+      );
+      nixPlugin = if nixPluginLookup.success then nixPluginLookup.value else null;
       versionInfo = pluginSpec.version_info or {};
 
       # Extract version information
@@ -122,8 +141,9 @@ let
 
       # Determine target version based on LazyVim specifications
       # Priority: respect LazyVim's exact specifications first
-      targetVersion = if lazyvimVersion != null && lazyvimVersion != "*" && lazyvimVersion != false then
-        lazyvimVersion
+      targetVersion = if (lazyvimVersion != null && lazyvimVersion != "*" && lazyvimVersion != false)
+          || (lazyvimVersion == "*" && cfg.pluginSource == "nixpkgs")
+        then lazyvimVersion
       else if tagVersion != null then
         tagVersion
       else if latestVersion != null then
@@ -149,7 +169,7 @@ let
 
       # Decision logic based on strategy
       useNixpkgs =
-        if isNvimTreesitter && nixPlugin != null then
+        if (isNvimTreesitter || builtins.elem pluginSpec.name self.nativeBuildPlugins) && nixPlugin != null then
           true
         else if cfg.pluginSource == "latest" then
           # Strategy "latest": Follow LazyVim specifications exactly

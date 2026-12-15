@@ -172,6 +172,11 @@ function M.resolve(extras)
     fresh_lazyvim()
     Config.plugins = {}
     Plugin.load()
+    for _, notif in ipairs(Config.spec and Config.spec.notifs or {}) do
+        if notif.level == vim.log.levels.ERROR then
+            table.insert(M.warnings, "lazy.nvim: " .. tostring(notif.msg):gsub("\n.*", ""))
+        end
+    end
     return Config.plugins
 end
 
@@ -201,8 +206,8 @@ local function sorted_string_keys(tbl)
 end
 
 -- Tools LazyVim configures for core + extras: lspconfig `servers` (minus the
--- `*` wildcard and servers with `enabled = false`) and Mason /
--- mason-lspconfig `ensure_installed`.
+-- `*` wildcard and servers with `enabled = false`), Mason / mason-lspconfig
+-- `ensure_installed`, conform `formatters_by_ft` and nvim-lint `linters_by_ft`.
 function M.tools(extras)
     local plugins = M.resolve(extras)
     local tools = {}
@@ -235,6 +240,33 @@ function M.tools(extras)
             end
         end
     end
+
+    -- formatters_by_ft / linters_by_ft: each filetype maps to a list of tool
+    -- names, possibly nested (alternatives) and carrying options such as
+    -- `stop_after_first = true` or `lsp_format = "prefer"` that are not tools.
+    local function add_by_ft(opts, field)
+        local by_ft = opts and rawget(opts, field)
+        if type(by_ft) ~= "table" then
+            return
+        end
+        local function add_list(list)
+            for _, entry in ipairs(list) do
+                if type(entry) == "table" then
+                    add_list(entry)
+                else
+                    add(entry)
+                end
+            end
+        end
+        for _, ft in ipairs(sorted_string_keys(by_ft)) do
+            local list = rawget(by_ft, ft)
+            if type(list) == "table" then
+                add_list(list)
+            end
+        end
+    end
+    add_by_ft(opts_of(plugins, "conform.nvim"), "formatters_by_ft")
+    add_by_ft(opts_of(plugins, "nvim-lint"), "linters_by_ft")
 
     return tools
 end
